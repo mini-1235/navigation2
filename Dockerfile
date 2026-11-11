@@ -43,6 +43,12 @@ RUN echo '\
 APT::Install-Recommends "0";\n\
 APT::Install-Suggests "0";\n\
 ' > /etc/apt/apt.conf.d/01norecommend
+# retry transient mirror/DNS failures, and make `apt-get update` fail loudly
+# instead of silently continuing with missing package lists
+RUN echo '\
+Acquire::Retries "5";\n\
+APT::Update::Error-Mode "any";\n\
+' > /etc/apt/apt.conf.d/02retries
 ENV PYTHONUNBUFFERED 1
 
 # install CI dependencies
