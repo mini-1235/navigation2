@@ -266,6 +266,14 @@ ControllerServer::on_deactivate(const rclcpp_lifecycle::State & /*state*/)
 {
   RCLCPP_INFO(get_logger(), "Deactivating");
 
+  // Wake the control loop if it is sleeping, so the action server deactivation below doesn't wait
+  // on a sim-time sleep that may never end (e.g. /clock stopped during shutdown)
+  {
+    std::lock_guard<std::mutex> lock(loop_rate_mutex_);
+    if (loop_rate_) {
+      loop_rate_->interrupt();
+    }
+  }
   action_server_->deactivate();
   ControllerMap::iterator it;
   for (it = controllers_.begin(); it != controllers_.end(); ++it) {
@@ -543,7 +551,12 @@ void ControllerServer::computeControl()
     }
 
     last_valid_cmd_time_ = now();
-    nav2::Rate loop_rate(this, params_->controller_frequency);
+    auto loop_rate_ptr = std::make_shared<nav2::Rate>(this, params_->controller_frequency);
+    auto & loop_rate = *loop_rate_ptr;
+    {
+      std::lock_guard<std::mutex> lock(loop_rate_mutex_);
+      loop_rate_ = loop_rate_ptr;
+    }
     while (rclcpp::ok()) {
       auto start_time = this->now();
 

@@ -60,7 +60,9 @@ BehaviorTreeEngine::run(
   }
 
   auto rate_clock = nav2::selectSteadyOrSimClock(node);
-  nav2_behavior_tree::LoopRate loopRate(loopTimeout, tree, rate_clock);
+  // Polling cancelRequested during sim-time sleeps lets deactivation stop the loop even if /clock
+  // stops publishing (e.g. the simulator exits first during shutdown)
+  nav2_behavior_tree::LoopRate loopRate(loopTimeout, tree, rate_clock, cancelRequested);
   BT::NodeStatus result = BT::NodeStatus::RUNNING;
 
   // Loop until something happens with ROS or the node completes

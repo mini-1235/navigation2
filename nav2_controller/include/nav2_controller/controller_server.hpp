@@ -32,6 +32,7 @@
 #include "nav2_msgs/msg/tracking_feedback.hpp"
 #include "nav2_msgs/msg/speed_limit.hpp"
 #include "nav2_ros_common/lifecycle_node.hpp"
+#include "nav2_ros_common/rate.hpp"
 #include "nav2_ros_common/simple_action_server.hpp"
 #include "nav2_util/robot_utils.hpp"
 #include "nav2_util/odometry_utils.hpp"
@@ -125,6 +126,10 @@ protected:
 
   // Our action server implements the FollowPath action
   typename ActionServer::SharedPtr action_server_;
+
+  // Rate of the active control loop, so on_deactivate can wake it from a sim-time sleep
+  std::shared_ptr<nav2::Rate> loop_rate_;
+  std::mutex loop_rate_mutex_;
 
   /**
    * @brief FollowPath action server callback. Handles action server updates and

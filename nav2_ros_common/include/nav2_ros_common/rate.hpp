@@ -18,8 +18,11 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
 #include <utility>
 
+#include "rclcpp/clock.hpp"
 #include "rclcpp/rate.hpp"
 #include "rclcpp/create_timer.hpp"
 
@@ -51,11 +54,16 @@ rclcpp::Clock::SharedPtr selectSteadyOrSimClock(NodeT node)
 }
 
 /**
- * @brief A sim-time-aware rate for Nav2 loops.
+ * @brief A sim-time-aware, interruptible rate for Nav2 loops.
  *
  * When use_sim_time is true, the rate is governed by the node's ROS clock
  * (simulation time). When use_sim_time is false, a steady (monotonic) clock
  * is used to avoid issues with system clock jumps (e.g. NTP corrections).
+ *
+ * A blocked sleep() can be woken from another thread with interrupt(). This matters
+ * with simulation time: a sleep on the ROS clock only ends when a new /clock sample
+ * arrives, so if the simulator stops publishing (e.g. during shutdown) the sleeping
+ * loop would otherwise never observe a deactivation request.
  */
 class Rate : public rclcpp::Rate
 {
@@ -67,8 +75,78 @@ public:
    */
   template<typename NodeT>
   explicit Rate(NodeT node, double rate)
-  : rclcpp::Rate(rate, selectSteadyOrSimClock(node))
+  : Rate(selectSteadyOrSimClock(node), rate)
   {}
+
+  /**
+   * @brief Sleep until the next cycle, or until interrupt() is called
+   * @return true if the full period was slept, false if the cycle was missed or interrupted
+   */
+  bool sleep() override
+  {
+    const rclcpp::Time now = clock_->now();
+    rclcpp::Time next_interval = last_interval_ + period_;
+    // Detect backwards time flow
+    if (now < last_interval_) {
+      next_interval = now + period_;
+    }
+    last_interval_ += period_;
+    if (next_interval <= now) {
+      // If an entire cycle was missed then reset next interval
+      if (now > next_interval + period_) {
+        last_interval_ = now + period_;
+      }
+      return false;
+    }
+
+    std::unique_lock<std::mutex> lock(cv_->mutex());
+    if (interrupted_) {
+      return false;
+    }
+    try {
+      // Also returns early if the context is shut down
+      cv_->wait_until(lock, next_interval, [this]() {return interrupted_;});
+    } catch (const std::runtime_error &) {
+      return false;
+    }
+    return !interrupted_ && clock_->now() >= next_interval;
+  }
+
+  /**
+   * @brief Restart the cycle from the current time
+   */
+  void reset() override
+  {
+    last_interval_ = clock_->now();
+  }
+
+  /**
+   * @brief Wake a blocked sleep() and make all further sleeps return immediately.
+   * Thread-safe; meant to be called when the loop owner is being deactivated.
+   */
+  void interrupt()
+  {
+    {
+      std::lock_guard<std::mutex> lock(cv_->mutex());
+      interrupted_ = true;
+    }
+    cv_->notify_one();
+  }
+
+private:
+  Rate(const rclcpp::Clock::SharedPtr & clock, double rate)
+  : rclcpp::Rate(rate, clock),
+    clock_(clock),
+    period_(rclcpp::Duration::from_seconds(1.0 / rate)),
+    last_interval_(clock->now()),
+    cv_(std::make_unique<rclcpp::ClockConditionalVariable>(clock))
+  {}
+
+  rclcpp::Clock::SharedPtr clock_;
+  rclcpp::Duration period_;
+  rclcpp::Time last_interval_;
+  std::unique_ptr<rclcpp::ClockConditionalVariable> cv_;
+  bool interrupted_{false};  // guarded by cv_->mutex()
 };
 
 }  // namespace nav2

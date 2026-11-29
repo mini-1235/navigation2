@@ -302,6 +302,10 @@ Costmap2DROS::on_activate(const rclcpp_lifecycle::State & /*state*/)
   stopped_ = true;  // to active plugins
   stop_updates_ = false;
   map_update_thread_shutdown_ = false;
+  // Created before the thread starts so on_deactivate can always interrupt it
+  if (map_update_frequency_ > 0.0) {
+    map_update_rate_ = std::make_shared<nav2::Rate>(this, map_update_frequency_);
+  }
   map_update_thread_ = std::make_unique<std::thread>(
     std::bind(&Costmap2DROS::mapUpdateLoop, this, map_update_frequency_));
 
@@ -332,10 +336,16 @@ Costmap2DROS::on_deactivate(const rclcpp_lifecycle::State & /*state*/)
 
   // Map thread stuff
   map_update_thread_shutdown_ = true;
+  // Wake the loop if it is sleeping: with sim time the sleep only ends on a new /clock sample,
+  // which never comes if the simulator has already stopped (e.g. during shutdown)
+  if (map_update_rate_) {
+    map_update_rate_->interrupt();
+  }
 
   if (map_update_thread_->joinable()) {
     map_update_thread_->join();
   }
+  map_update_rate_.reset();
 
   footprint_pub_->on_deactivate();
   costmap_publisher_->on_deactivate();
@@ -554,7 +564,7 @@ Costmap2DROS::mapUpdateLoop(double frequency)
 
   RCLCPP_DEBUG(get_logger(), "Entering loop");
 
-  nav2::Rate r(this, frequency);    // 200ms by default
+  auto & r = *map_update_rate_;    // 200ms by default
 
   while (rclcpp::ok() && !map_update_thread_shutdown_) {
     nav2_util::ExecutionTimer timer;

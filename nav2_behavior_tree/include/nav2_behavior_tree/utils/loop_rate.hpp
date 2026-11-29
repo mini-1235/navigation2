@@ -15,6 +15,7 @@
 #ifndef NAV2_BEHAVIOR_TREE__UTILS__LOOP_RATE_HPP_
 #define NAV2_BEHAVIOR_TREE__UTILS__LOOP_RATE_HPP_
 
+#include <functional>
 #include <memory>
 #include <utility>
 
@@ -31,11 +32,17 @@ namespace nav2_behavior_tree
 class LoopRate
 {
 public:
+  /**
+   * @param stop_requested Optional check polled during a sim-time sleep; when it returns true
+   * the sleep ends early. Lets the loop owner exit even if /clock stops publishing.
+   */
   LoopRate(
     const rclcpp::Duration & period, BT::Tree * tree,
-    rclcpp::Clock::SharedPtr clock)
+    rclcpp::Clock::SharedPtr clock,
+    std::function<bool()> stop_requested = nullptr)
   : clock_(std::move(clock)), period_(period),
-    last_interval_(clock_->now()), tree_(tree)
+    last_interval_(clock_->now()), tree_(tree),
+    stop_requested_(std::move(stop_requested))
   {}
 
   // Similar to rclcpp::WallRate::sleep() but using tree_->sleep()
@@ -75,6 +82,9 @@ public:
         if (wake_up->waitFor(std::chrono::microseconds(500))) {
           return true;  // preempted
         }
+        if (stop_requested_ && stop_requested_()) {
+          return false;
+        }
       }
     } else {
       // Steady/system clock agrees with wall time — sleep for the exact
@@ -97,6 +107,7 @@ private:
   rclcpp::Duration period_;
   rclcpp::Time last_interval_;
   BT::Tree * tree_;
+  std::function<bool()> stop_requested_;
 };
 
 }  // namespace nav2_behavior_tree
